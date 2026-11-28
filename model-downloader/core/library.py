@@ -143,6 +143,7 @@ def write_docs(
     triggers = "、".join(plan.get("trigger_words") or []) or "（无）"
     tags = "、".join(plan.get("tags") or []) or "（无）"
     description = (plan.get("description") or "").strip() or "（作者没有提供文字说明）"
+    strength = plan.get("strength")
 
     lines = [
         f"模型名称：{plan.get('title') or ''}",
@@ -156,6 +157,10 @@ def write_docs(
         f"SHA256：{sha256 or '（未提供）'}",
         f"网页链接：{plan.get('page_url') or ''}",
         f"触发词：{triggers}",
+    ]
+    if strength is not None and str(strength) != "":
+        lines.append(f"推荐强度：{_fmt_strength(strength)}")
+    lines += [
         f"标签：{tags}",
         f"下载时间：{downloaded_at}",
         "",
@@ -192,9 +197,19 @@ def write_docs(
         "images": image_files,
         "downloaded_at": downloaded_at,
     }
+    if plan.get("strength") is not None and str(plan.get("strength")) != "":
+        payload["strength"] = plan.get("strength")
     (model_dir / "model.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+
+
+def _fmt_strength(value: Any) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{number:g}"
 
 
 def _human(size: int) -> str:

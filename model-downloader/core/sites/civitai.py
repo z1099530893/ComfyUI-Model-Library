@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections import Counter
 from typing import Any
 
 import requests
@@ -39,6 +40,13 @@ DIFFUSION_HINTS = ("unet", "diffusion")
 
 IMAGE_EXT = re.compile(r"\.(jpe?g|png|webp)$", re.I)
 TAG_RE = re.compile(r"<[^>]+>")
+
+# 作者不在站点填触发词、只在说明里写一句时，用这两个句式兜底
+TRIGGER_PATTERNS = (
+    re.compile(r"(?:触发词|触发语)\s*(?:为|是|:|：)\s*([^\n。；;]+)", re.I),
+    re.compile(r"trigger\s*words?\s*(?:is|are|:)\s*([^\n.]+)", re.I),
+)
+EMPTY_TRIGGERS = {"（无）", "(无)", "无", "none", "n/a", "not required", "不需要", "无触发词"}
 
 
 class AuthError(Exception):
@@ -132,6 +140,7 @@ def resolve(url: str, settings: dict[str, Any] | None = None) -> dict[str, Any]:
     images = _pick_images(version)
     version_id = int(version.get("id") or 0)
     model_id = int(model.get("id") or 0)
+    description = _clean_text(model.get("description") or version.get("description") or "")
 
     return {
         "ok": True,
@@ -154,8 +163,9 @@ def resolve(url: str, settings: dict[str, Any] | None = None) -> dict[str, Any]:
         "sha256": str((file.get("hashes") or {}).get("SHA256") or "").lower(),
         "author": str((model.get("creator") or {}).get("username") or ""),
         "published_at": str(version.get("publishedAt") or model.get("createdAt") or ""),
-        "description": _clean_text(model.get("description") or version.get("description") or ""),
-        "trigger_words": [str(w).strip() for w in (version.get("trainedWords") or []) if str(w).strip()],
+        "description": description,
+        "trigger_words": _trigger_words(version, description),
+        "strength": _pick_strength(version, filename),
         "tags": [str(t) for t in (model.get("tags") or []) if t],
         "nsfw": bool(model.get("nsfw")) or any(img["nsfw"] for img in images),
         "images": images,
@@ -203,6 +213,7 @@ def resolve_hash(sha256: str, settings: dict[str, Any] | None = None) -> dict[st
     title = str(model.get("name") or "未命名模型")
     version_id = int(version.get("id") or 0)
     model_id = int(version.get("modelId") or model.get("id") or 0)
+    description = _clean_text(model.get("description") or version.get("description") or "")
 
     return {
         "ok": True,
@@ -218,10 +229,9 @@ def resolve_hash(sha256: str, settings: dict[str, Any] | None = None) -> dict[st
         "base_model": str(version.get("baseModel") or ""),
         "author": str((model.get("creator") or {}).get("username") or ""),
         "published_at": str(version.get("publishedAt") or model.get("createdAt") or ""),
-        "description": _clean_text(model.get("description") or version.get("description") or ""),
-        "trigger_words": [
-            str(w).strip() for w in (version.get("trainedWords") or []) if str(w).strip()
-        ],
+        "description": description,
+        "trigger_words": _trigger_words(version, description),
+        "strength": _pick_strength(version, file_name or title),
         "tags": [str(t) for t in (model.get("tags") or []) if t],
         "nsfw": bool(model.get("nsfw"))
         or any(bool(img.get("nsfw")) for img in (version.get("images") or []) if isinstance(img, dict)),
@@ -311,6 +321,68 @@ def _model_type(site_type: str, filename: str, title: str) -> str:
         if any(hint in text for hint in DIFFUSION_HINTS):
             return "diffusion"
     return key or ""
+
+
+def _trigger_words(version: dict[str, Any], description: str) -> list[str]:
+    """触发词：优先用站点填写的 trainedWords，作者没填时从说明正文里兜底提取。"""
+    words = [str(w).strip() for w in (version.get("trainedWords") or []) if str(w).strip()]
+    if words:
+        return words
+
+    found: list[str] = []
+    for pattern in TRIGGER_PATTERNS:
+        for raw in pattern.findall(description or ""):
+            for part in re.split(r"[、,，/|]+", raw):
+                word = part.strip().strip("`'\"“”‘’()（）[]【】.。 ")
+                if not word or word.lower() in EMPTY_TRIGGERS:
+                    continue
+                if len(word) > 40 or len(word.split()) > 6:
+                    continue
+                if word not in found:
+                    found.append(word)
+    return found[:8]
+
+
+def _pick_strength(version: dict[str, Any], filename: str) -> float | int | None:
+    """从示例图的生成参数里取作者实际用的强度（Civitai 页面上的 Usage Tips）。"""
+    target = _stem(filename)
+    values: list[float] = []
+    for item in version.get("images") or []:
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("meta")
+        if not isinstance(meta, dict):
+            continue
+        loras = [
+            resource
+            for resource in (meta.get("additionalResources") or [])
+            if isinstance(resource, dict) and str(resource.get("type") or "").lower() == "lora"
+        ]
+        if not loras:
+            continue
+        matched = [resource for resource in loras if _same_lora(resource.get("name"), target)]
+        # 一张图里只挂了一个 LoRA 时，文件名对不上也可以认为是它
+        picked = matched or (loras if len(loras) == 1 else [])
+        for resource in picked:
+            value = resource.get("strength")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                values.append(round(float(value), 2))
+    if not values:
+        return None
+    value = Counter(values).most_common(1)[0][0]
+    return int(value) if float(value).is_integer() else value
+
+
+def _stem(name: Any) -> str:
+    text = str(name or "").strip().lower()
+    return text.rsplit(".", 1)[0] if "." in text else text
+
+
+def _same_lora(name: Any, target: str) -> bool:
+    resource = _stem(name)
+    if not resource or not target:
+        return False
+    return resource == target or resource in target or target in resource
 
 
 def _page_url(model_id: int, version_id: int) -> str:

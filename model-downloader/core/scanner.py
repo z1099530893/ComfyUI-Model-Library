@@ -97,6 +97,7 @@ TXT_KEYS = {
     "SHA256": "sha256",
     "网页链接": "page_url",
     "触发词": "trigger_words",
+    "推荐强度": "strength",
 }
 
 
