@@ -27,6 +27,8 @@ CHUNK = 4 * 1024 * 1024
 IMAGE_TIMEOUT = 30
 MAX_IMAGES = 12
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+# 补数据缓存格式版本：旧版本缓存里可能只有摘要数据，升级后整体作废重查
+CACHE_VERSION = 2
 
 
 class _Cancelled(Exception):
@@ -395,13 +397,14 @@ class Organizer:
         except (OSError, ValueError):
             return
         files = raw.get("files") if isinstance(raw, dict) else None
-        if isinstance(files, dict):
+        # 旧缓存里的 match 可能是只有摘要的数据（没有说明/触发词），版本不符时整体作废
+        if isinstance(files, dict) and raw.get("version") == CACHE_VERSION:
             self._cache = {k: v for k, v in files.items() if isinstance(v, dict)}
 
     def _save_cache(self) -> None:
         with self._lock:
             payload = json.dumps(
-                {"version": 1, "files": self._cache}, ensure_ascii=False, indent=2
+                {"version": CACHE_VERSION, "files": self._cache}, ensure_ascii=False, indent=2
             )
         try:
             self._cache_path.parent.mkdir(parents=True, exist_ok=True)

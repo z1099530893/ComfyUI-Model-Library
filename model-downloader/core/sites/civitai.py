@@ -194,13 +194,17 @@ def resolve_hash(sha256: str, settings: dict[str, Any] | None = None) -> dict[st
         raise
 
     model: dict[str, Any] = version.get("model") if isinstance(version.get("model"), dict) else {}
-    if not model.get("name"):
-        model_id = int(version.get("modelId") or 0)
-        if model_id:
-            try:
-                model = _get(f"/models/{model_id}", token, proxy)
-            except requests.HTTPError:
-                model = {}
+    model_id = int(version.get("modelId") or model.get("id") or 0)
+    # 版本里内嵌的 model 只是摘要（没有说明、作者、标签）；
+    # 补数据时若缺这些字段，改取完整模型，避免说明被写成空
+    has_text = bool(str(model.get("description") or version.get("description") or "").strip())
+    if model_id and (not model.get("name") or not has_text):
+        try:
+            full = _get(f"/models/{model_id}", token, proxy)
+        except requests.HTTPError:
+            full = {}
+        if isinstance(full, dict) and full.get("name"):
+            model = {**model, **full}
 
     local_name = str(version.get("name") or "")
     file_name = ""
